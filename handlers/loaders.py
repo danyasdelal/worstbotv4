@@ -16,6 +16,7 @@ router = Router()
 class LoadersFSM(StatesGroup):
     date = State()
     loader_name = State()
+    loader_other = State()
     client_ip = State()
     work_type = State()
     pallets_count = State()
@@ -25,7 +26,7 @@ class LoadersFSM(StatesGroup):
     confirm = State()
 
 LOADERS = ["Юрец", "Другой"]
-WORK_TYPES = ["Приёмка коробами", "Приёмка палетами", "Отгрузка палетами", "Комбо"]
+WORK_TYPES = ["Приемка коробами", "Приемка палетами", "Отгрузка"]
 LOADER_RATES = {"Юрец": 350}
 DEFAULT_RATE = 350
 
@@ -47,33 +48,89 @@ async def loaders_start(message: Message, db_user: User, state: FSMContext):
     ])
     await message.answer("🏋️ Работа грузчика.\nВведите дату в чат (ДД.ММ.ГГГГ) или выберите:", reply_markup=markup)
 
+def make_ldr_emp_keyboard(selected_employees: list[str]) -> InlineKeyboardMarkup:
+    buttons = []
+    row = []
+    for emp in LOADERS:
+        text = f"✅ {emp}" if emp in selected_employees else emp
+        cb_data = f"ldr_emp_toggle:{emp}"
+        row.append(InlineKeyboardButton(text=text, callback_data=cb_data))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    
+    if selected_employees:
+        buttons.append([InlineKeyboardButton(text="➡️ Продолжить", callback_data="ldr_emp_done")])
+        
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
 @router.callback_query(LoadersFSM.date, F.data.startswith("ldr_date:"))
 async def loaders_date_cb(call: CallbackQuery, state: FSMContext):
     date_val = call.data.split(":", 1)[1]
-    await state.update_data(date=date_val)
+    await state.update_data(date=date_val, selected_employees=[])
     await state.set_state(LoadersFSM.loader_name)
-    await call.message.edit_text(f"📅 Дата: {date_val}\n👤 Выберите грузчика:", reply_markup=make_inline(LOADERS, "ldr_name"))
+    await call.message.edit_text(f"📅 Дата: {date_val}\n👤 Выберите грузчиков (можно несколько):", reply_markup=make_ldr_emp_keyboard([]))
     await call.answer()
 
 @router.message(LoadersFSM.date)
 async def loaders_date_msg(message: Message, state: FSMContext):
     if not validate_date(message.text):
         return await message.answer("❌ Неверный формат даты. Введите в формате ДД.ММ.ГГГГ:")
-    await state.update_data(date=message.text)
+    await state.update_data(date=message.text, selected_employees=[])
     await state.set_state(LoadersFSM.loader_name)
-    await message.answer(f"📅 Дата: {message.text}\n👤 Выберите грузчика:", reply_markup=make_inline(LOADERS, "ldr_name"))
+    await message.answer(f"📅 Дата: {message.text}\n👤 Выберите грузчиков (можно несколько):", reply_markup=make_ldr_emp_keyboard([]))
 
-@router.callback_query(LoadersFSM.loader_name, F.data.startswith("ldr_name:"))
-async def loaders_name(call: CallbackQuery, state: FSMContext):
-    name = call.data.split(":", 1)[1]
-    await state.update_data(loader_name=name)
-    await state.set_state(LoadersFSM.client_ip)
-    
-    markup = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]
-    ])
-    await call.message.edit_text(f"👤 Грузчик: {name}\n🏢 Напишите в чат ИП клиента:", reply_markup=markup)
+@router.callback_query(LoadersFSM.loader_name, F.data.startswith("ldr_emp_toggle:"))
+async def ldr_emp_toggle(call: CallbackQuery, state: FSMContext):
+    emp = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    selected = data.get("selected_employees", [])
+    if emp in selected:
+        selected.remove(emp)
+    else:
+        selected.append(emp)
+    await state.update_data(selected_employees=selected)
+    await call.message.edit_reply_markup(reply_markup=make_ldr_emp_keyboard(selected))
     await call.answer()
+
+@router.callback_query(LoadersFSM.loader_name, F.data == "ldr_emp_done")
+async def ldr_emp_done(call: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    selected = data.get("selected_employees", [])
+    if not selected:
+        return await call.answer("Выберите хотя бы одного грузчика!", show_alert=True)
+    
+    if "Другой" in selected:
+        selected_except_other = [e for e in selected if e != "Другой"]
+        await state.update_data(selected_except_other=selected_except_other)
+        await state.set_state(LoadersFSM.loader_other)
+        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]])
+        await call.message.edit_text("👤 Вы выбрали 'Другой'. Напишите имя (или имена) в чат:", reply_markup=markup)
+        return await call.answer()
+
+    emp_str = ", ".join(selected)
+    await state.update_data(loader_name=emp_str)
+    await state.set_state(LoadersFSM.client_ip)
+    markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]])
+    await call.message.edit_text(f"👤 Грузчики: {emp_str}\n🏢 Напишите в чат ИП клиента:", reply_markup=markup)
+    await call.answer()
+
+@router.message(LoadersFSM.loader_other)
+async def ldr_emp_other(message: Message, state: FSMContext):
+    data = await state.get_data()
+    selected = data.get("selected_except_other", [])
+    if message.text:
+       selected.append(message.text)
+    
+    emp_str = ", ".join(selected)
+    await state.update_data(loader_name=emp_str)
+    await state.set_state(LoadersFSM.client_ip)
+    markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]])
+    await message.answer(f"👤 Грузчики: {emp_str}\n🏢 Напишите в чат ИП клиента:", reply_markup=markup)
 
 @router.message(LoadersFSM.client_ip)
 async def loaders_client(message: Message, state: FSMContext):
@@ -90,13 +147,8 @@ async def loaders_work_type(call: CallbackQuery, state: FSMContext):
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]
     ])
 
-    if "палетами" in work_type.lower():
-        await state.set_state(LoadersFSM.pallets_count)
-        await call.message.edit_text(f"Тип: {work_type}\n📦 Введите количество палет (в чат):", reply_markup=markup)
-    else:
-        await state.update_data(pallets_count=0)
-        await state.set_state(LoadersFSM.start_time)
-        await call.message.edit_text(f"Тип: {work_type}\n⏰ Введите время начала работы (ЧЧ:ММ):", reply_markup=markup)
+    await state.set_state(LoadersFSM.pallets_count)
+    await call.message.edit_text(f"Тип: {work_type}\n📦 Введите количество загруженного (коробов/палет/т.д.):", reply_markup=markup)
     await call.answer()
 
 @router.message(LoadersFSM.pallets_count)
@@ -109,7 +161,7 @@ async def loaders_pallets(message: Message, state: FSMContext):
         markup = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]
         ])
-        await message.answer(f"Палет: {pallets}\n⏰ Введите время начала работы (ЧЧ:ММ):", reply_markup=markup)
+        await message.answer(f"Количество загруженного: {pallets}\n⏰ Введите время начала работы (ЧЧ:ММ):", reply_markup=markup)
     except ValueError:
         await message.answer("❌ Введите число.")
 
@@ -140,37 +192,21 @@ async def loaders_end_time(message: Message, state: FSMContext):
     rate = LOADER_RATES.get(loader, DEFAULT_RATE)
     fot = hours * rate
 
-    await state.update_data(hours=hours, fot=fot)
-    await state.set_state(LoadersFSM.client_price)
+    await state.update_data(hours=hours, fot=fot, client_price=0)
     
+    data = await state.get_data()
+    text = (f"✅ Итог ({data['loader_name']} -> {data['client_ip']}):\n"
+            f"- Тип работы: {data['work_type']}\n"
+            f"- Количество: {data['pallets_count']}\n"
+            f"- Отработано: ~{hours} ч.\n\n"
+            f"Сохранить?")
+
     markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ СОХРАНИТЬ", callback_data="ldr_confirm:yes")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]
     ])
-
-    text = (f"Бот: Отработано ~{hours} ч. Ставка {loader}: {rate} руб/ч → ФОТ: <b>{fot} руб.</b>\n\n"
-            f"💰 Введите выручку с клиента (сколько клиент платит за эту работу):")
+    await state.set_state(LoadersFSM.confirm)
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
-
-@router.message(LoadersFSM.client_price)
-async def loaders_price(message: Message, state: FSMContext):
-    try:
-        price = int(message.text)
-        await state.update_data(client_price=price)
-        data = await state.get_data()
-
-        text = (f"✅ Итог ({data['loader_name']} -> {data['client_ip']}):\n"
-                f"- ФОТ: {data['fot']} руб.\n"
-                f"- Выручка с клиента: {price} руб.\n\n"
-                f"Сохранить?")
-
-        markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ СОХРАНИТЬ", callback_data="ldr_confirm:yes")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]
-        ])
-        await state.set_state(LoadersFSM.confirm)
-        await message.answer(text, reply_markup=markup)
-    except ValueError:
-        await message.answer("❌ Введите число.")
 
 @router.callback_query(LoadersFSM.confirm, F.data == "ldr_confirm:yes")
 async def loaders_confirm(call: CallbackQuery, state: FSMContext, db_user: User):

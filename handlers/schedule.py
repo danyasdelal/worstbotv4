@@ -16,6 +16,7 @@ router = Router()
 class ScheduleFSM(StatesGroup):
     date = State()
     employee = State()
+    employee_other = State()
     start_time = State()
     end_time = State()
     confirm = State()   # ← ДОБАВЛЕН шаг подтверждения
@@ -37,7 +38,7 @@ DEFAULT_RATE = 300
 @router.message(F.text == "📋 Табель")
 @router.message(Command("schedule"))
 async def schedule_start(message: Message, db_user: User, state: FSMContext):
-    if db_user.role not in ["admin", "warehouse_manager"]:
+    if db_user.role != "admin":
         return await message.answer("У вас нет доступа к этому модулю.")
 
     today = datetime.now().strftime("%d.%m.%Y")
@@ -71,12 +72,24 @@ async def schedule_date_msg(message: Message, state: FSMContext):
 @router.callback_query(ScheduleFSM.employee, F.data.startswith("sched_emp:"))
 async def schedule_emp(call: CallbackQuery, state: FSMContext):
     emp = call.data.split(":", 1)[1]
-    await state.update_data(employee=emp)
-    await state.set_state(ScheduleFSM.start_time)
     
     markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]])
+    if emp == "Другой":
+        await state.set_state(ScheduleFSM.employee_other)
+        await call.message.edit_text("👤 Напишите ФИО сотрудника в чат:", reply_markup=markup)
+        return await call.answer()
+
+    await state.update_data(employee=emp)
+    await state.set_state(ScheduleFSM.start_time)
     await call.message.edit_text(f"👤 Сотрудник: {emp}\n⏰ Введите время начала работы (ЧЧ:ММ):", reply_markup=markup)
     await call.answer()
+
+@router.message(ScheduleFSM.employee_other)
+async def schedule_emp_other(message: Message, state: FSMContext):
+    await state.update_data(employee=message.text)
+    await state.set_state(ScheduleFSM.start_time)
+    markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_fsm")]])
+    await message.answer(f"👤 Сотрудник: {message.text}\n⏰ Введите время начала работы (ЧЧ:ММ):", reply_markup=markup)
 
 @router.message(ScheduleFSM.start_time)
 async def schedule_start_time(message: Message, state: FSMContext):

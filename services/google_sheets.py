@@ -45,8 +45,12 @@ class GoogleSheetsService:
         except Exception as e:
             logging.error(f"Robust append failed, falling back: {e}")
             try:
-                worksheet.append_row(row_data)
-                return True
+                if 'worksheet' in locals():
+                    worksheet.append_row(row_data)
+                    return True
+                else:
+                    logging.error("Worksheet not found.")
+                    return False
             except Exception as e2:
                 logging.error(f"Fallback append failed: {e2}")
                 return False
@@ -137,6 +141,47 @@ class GoogleSheetsService:
         return await loop.run_in_executor(
             None, self._sync_update_dds_matrix, sheet_id, sheet_name, date_str, subcategory, amount
         )
+
+    def _sync_get_packing_catalog(self) -> dict:
+        self._ensure_connected()
+        if not self.gc:
+            return {}
+        try:
+            from config import config
+            ws = self.gc.open_by_key(config.sheet_id_packing).worksheet("Цена за единицу справочник")
+            data = ws.get_all_values()
+            
+            catalog = {}
+            current_client = None
+            
+            for row in data:
+                if not any(row):
+                    continue
+                col0 = row[0].strip() if len(row) > 0 else ""
+                col1 = row[1].strip() if len(row) > 1 else ""
+                col2 = row[2].strip() if len(row) > 2 else ""
+
+                if col0 == "Название":
+                    continue
+
+                if col0 and not col1 and not col2:
+                    current_client = col0
+                    catalog[current_client] = {}
+                elif current_client and col0 and col2:
+                    price_str = col2.replace(',', '.').replace(' ', '').strip()
+                    try:
+                        price = float(price_str)
+                        catalog[current_client][col0] = price
+                    except ValueError:
+                        pass
+            return catalog
+        except Exception as e:
+            logging.error(f"Failed to get packing catalog: {e}")
+            return {}
+
+    async def get_packing_catalog(self) -> dict:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_get_packing_catalog)
 
     @staticmethod
     def get_current_sheet_name() -> str:

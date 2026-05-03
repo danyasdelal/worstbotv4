@@ -11,8 +11,10 @@ def get_main_keyboard(role: str) -> ReplyKeyboardMarkup:
         buttons.append([KeyboardButton(text="💰 ДДС")])
     if role in ["admin", "logist"]:
         buttons.append([KeyboardButton(text="🚛 Логистика")])
+    if role == "admin":
+        buttons.append([KeyboardButton(text="📋 Табель")])
     if role in ["admin", "warehouse_manager"]:
-        buttons.append([KeyboardButton(text="📋 Табель"), KeyboardButton(text="🦾 Грузчики")])
+        buttons.append([KeyboardButton(text="🦾 Грузчики")])
         buttons.append([KeyboardButton(text="📦 Упаковка")])
     elif role == "packer":
         buttons.append([KeyboardButton(text="📦 Упаковка")])
